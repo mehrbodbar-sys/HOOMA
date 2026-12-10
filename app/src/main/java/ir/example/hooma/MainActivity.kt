@@ -36,14 +36,14 @@ class MainActivity : ComponentActivity() {
             HoomaTheme {
                 var splash by remember { mutableStateOf(true) }
                 LaunchedEffect(Unit) { delay(950); splash = false }
-                if (splash) HooomaSplash() else EditorRoute()
+                if (splash) HoomaSplash() else EditorRoute()
             }
         }
     }
 }
 
 @Composable
-private fun HooomaSplash() {
+private fun HoomaSplash() {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
     val scale by animateFloatAsState(if (visible) 1f else .78f, tween(650, easing = FastOutSlowInEasing), label = "logo-scale")
