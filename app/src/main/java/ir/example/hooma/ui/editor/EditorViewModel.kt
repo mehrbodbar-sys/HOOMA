@@ -5,12 +5,14 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import ir.example.hooma.data.HomeRepository
 import ir.example.hooma.domain.editor.EditorHistory
+import ir.example.hooma.domain.geometry.FurniturePlacement
 import ir.example.hooma.domain.geometry.RoomDetector
 import ir.example.hooma.domain.model.Door
 import ir.example.hooma.domain.model.Furniture
 import ir.example.hooma.domain.model.HomeDocument
 import ir.example.hooma.domain.model.Point2
 import ir.example.hooma.domain.model.SmartDevice
+import ir.example.hooma.domain.model.SmartHomeCircuit
 import ir.example.hooma.domain.model.Wall
 import ir.example.hooma.domain.model.WindowOpening
 import ir.example.hooma.domain.model.createDemoHome
@@ -53,7 +55,7 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { repository.observeProjects().first().firstOrNull()?.let { repository.load(it.id) } }
                 .getOrNull()?.let { saved ->
-                    _state.value = _state.value.copy(document = saved, message = "آخرین پروژه ذخیره‌شده بارگذاری شد.")
+                    _state.value = _state.value.copy(document = withDetectedRooms(saved), message = "آخرین پروژه ذخیره‌شده بارگذاری شد.")
                 }
         }
     }
@@ -64,6 +66,53 @@ class EditorViewModel @Inject constructor(
 
     fun setWorkspace(mode: WorkspaceMode) {
         _state.value = _state.value.copy(workspace = mode, wallStart = null)
+    }
+
+    fun selectById(id: String?) {
+        _state.value = _state.value.copy(
+            selectedId = id,
+            message = if (id == null) "انتخاب پاک شد." else "مورد سه‌بعدی انتخاب شد؛ از «ویرایش» برای تغییر مشخصات استفاده کن."
+        )
+    }
+
+    /** One history snapshot per complete drag gesture, not one snapshot per move event. */
+    fun beginFurnitureDrag(id: String) {
+        val doc = _state.value.document
+        if (doc.furniture.none { it.id == id }) return
+        history.record(doc)
+        _state.value = _state.value.copy(selectedId = id, message = "مبلمان را جابه‌جا کن؛ برای چسباندن به دیوار، آن را نزدیک دیوار بکش.")
+    }
+
+    fun moveFurnitureFrom3D(id: String, centerXMetres: Double, centerZMetres: Double) {
+        val current = _state.value
+        val moved = FurniturePlacement.moveToCenter(current.document, id, centerXMetres, centerZMetres)
+        if (moved == null) {
+            if (current.message != "این جابه‌جایی با محدوده اتاق، دیوار یا مبلمان دیگر تداخل دارد.") {
+                _state.value = current.copy(message = "این جابه‌جایی با محدوده اتاق، دیوار یا مبلمان دیگر تداخل دارد.")
+            }
+            return
+        }
+        val old = current.document.furniture.firstOrNull { it.id == id } ?: return
+        if (kotlin.math.abs(old.x - moved.x) < 0.0001 && kotlin.math.abs(old.y - moved.y) < 0.0001) return
+        var updatedDocument = current.document.copy(
+            furniture = current.document.furniture.map { if (it.id == id) moved else it },
+            updatedAt = System.currentTimeMillis()
+        )
+        // Moving an object in a room simulates motion for sensors assigned to that room.
+        val roomId = moved.roomId
+        if (roomId != null) {
+            val roomSensors = updatedDocument.devices.filter { device ->
+                (device.type.equals("motion_sensor", true) || device.type.equals("sensor", true)) && device.roomId == roomId
+            }
+            roomSensors.forEach { sensor ->
+                updatedDocument = SmartHomeCircuit.triggerMotion(updatedDocument, sensor.id) ?: updatedDocument
+            }
+        }
+        _state.value = current.copy(document = updatedDocument, selectedId = id)
+    }
+
+    fun endFurnitureDrag() {
+        _state.value = _state.value.copy(message = "موقعیت مبلمان ذخیره شد؛ برای لغو جابه‌جایی از Undo استفاده کن.")
     }
 
     fun setFurniturePreset(type: String) {
@@ -225,20 +274,37 @@ class EditorViewModel @Inject constructor(
         _state.value = _state.value.copy(selectedId = chosen, message = if (chosen == null) "موردی در این نقطه پیدا نشد." else "مورد انتخاب شد؛ از «ویرایش» برای تغییر مشخصات استفاده کنید.")
     }
 
-    fun updateSelectedProperties(name: String, width: Double, depth: Double, height: Double, rotation: Double) {
+    fun updateSelectedProperties(
+        name: String,
+        width: Double,
+        depth: Double,
+        height: Double,
+        rotation: Double,
+        linkedDeviceIds: List<String> = emptyList(),
+        linkedSwitchIds: List<String> = emptyList()
+    ) {
         val id = _state.value.selectedId ?: return
         val doc = _state.value.document
         history.record(doc)
         val updated = doc.copy(
             walls = doc.walls.map { if (it.id == id) it.copy(name = name.ifBlank { it.name }, height = height.coerceIn(0.5, 6.0)) else it },
             furniture = doc.furniture.map { if (it.id == id) it.copy(name = name.ifBlank { it.name }, width = width.coerceIn(0.1, 10.0), depth = depth.coerceIn(0.1, 10.0), height = height.coerceIn(0.1, 5.0), rotationDegrees = rotation % 360.0) else it },
-            devices = doc.devices.map { if (it.id == id) it.copy(name = name.ifBlank { it.name }) else it },
+            devices = doc.devices.map { device ->
+                if (device.id == id) device.copy(name = name.ifBlank { device.name }) else device
+            },
             rooms = doc.rooms.map { if (it.id == id) it.copy(name = name.ifBlank { it.name }) else it },
             doors = doc.doors.map { if (it.id == id) it.copy(name = name.ifBlank { it.name }, width = width.coerceIn(0.5, 2.0), height = height.coerceIn(1.0, 3.0)) else it },
             windows = doc.windows.map { if (it.id == id) it.copy(name = name.ifBlank { it.name }, width = width.coerceIn(0.4, 4.0), height = height.coerceIn(0.3, 3.0)) else it },
             updatedAt = System.currentTimeMillis()
         )
-        _state.value = _state.value.copy(document = updated, message = "مشخصات به‌روزرسانی شد.")
+        val selectedDevice = doc.devices.firstOrNull { it.id == id }
+        val finalDocument = when {
+            selectedDevice?.type.equals("switch", ignoreCase = true) -> SmartHomeCircuit.connect(updated, id, linkedDeviceIds) ?: updated
+            selectedDevice?.type.equals("motion_sensor", ignoreCase = true) || selectedDevice?.type.equals("sensor", ignoreCase = true) ->
+                SmartHomeCircuit.connectSensor(updated, id, linkedSwitchIds) ?: updated
+            else -> updated
+        }
+        _state.value = _state.value.copy(document = finalDocument, message = "مشخصات به‌روزرسانی شد.")
     }
 
     fun updateSelectedLight(brightness: Float, colorArgb: Long) {
@@ -256,13 +322,55 @@ class EditorViewModel @Inject constructor(
         _state.value = _state.value.copy(message = message)
     }
 
-    fun toggleSelectedDevice() {
+    fun updateSelectedSensorLinks(switchIds: List<String>) {
         val id = _state.value.selectedId ?: return
         val doc = _state.value.document
-        val device = doc.devices.firstOrNull { it.id == id } ?: return
+        val updated = SmartHomeCircuit.connectSensor(doc, id, switchIds) ?: return
         history.record(doc)
-        _state.value = _state.value.copy(document = doc.copy(devices = doc.devices.map { if (it.id == id) it.copy(isOn = !it.isOn) else it }, updatedAt = System.currentTimeMillis()), message = if (!device.isOn) "دستگاه روشن شد." else "دستگاه خاموش شد.")
+        _state.value = _state.value.copy(document = updated, message = "اتصال سنسور به کلیدها ذخیره شد.")
     }
+
+    fun updateSelectedSwitchLinks(linkedIds: List<String>) {
+        val id = _state.value.selectedId ?: return
+        val doc = _state.value.document
+        val updated = SmartHomeCircuit.connect(doc, id, linkedIds) ?: return
+        history.record(doc)
+        _state.value = _state.value.copy(
+            document = updated,
+            message = if (linkedIds.isEmpty()) "اتصال چراغ‌ها حذف شد." else "اتصال کلید و چراغ‌ها ذخیره شد."
+        )
+    }
+
+    fun toggleSelectedDevice() {
+        _state.value.selectedId?.let(::toggleDeviceById)
+    }
+
+    fun triggerSelectedMotionSensor() {
+        val id = _state.value.selectedId ?: return
+        val doc = _state.value.document
+        val updated = SmartHomeCircuit.triggerMotion(doc, id) ?: return
+        history.record(doc)
+        _state.value = _state.value.copy(
+            document = updated,
+            message = if (updated.devices == doc.devices) "این سنسور هنوز به هیچ کلیدی متصل نیست." else "حرکت شبیه‌سازی شد؛ کلیدها و چراغ‌های متصل فعال شدند."
+        )
+    }
+
+    fun toggleDeviceById(id: String) {
+        val doc = _state.value.document
+        val device = doc.devices.firstOrNull { it.id == id } ?: return
+        val updated = SmartHomeCircuit.toggle(doc, id) ?: return
+        history.record(doc)
+        val newState = !device.isOn
+        _state.value = _state.value.copy(
+            document = updated,
+            message = if (device.type.equals("switch", true)) {
+                if (newState) "کلید فعال شد و چراغ‌های متصل روشن شدند." else "کلید خاموش شد و چراغ‌های متصل خاموش شدند."
+            } else if (newState) "دستگاه روشن شد." else "دستگاه خاموش شد."
+        )
+    }
+
+    private fun isLight(type: String): Boolean = SmartHomeCircuit.isLight(type)
 
     fun deleteSelected() {
         val id = _state.value.selectedId ?: return
@@ -287,14 +395,34 @@ class EditorViewModel @Inject constructor(
         _state.value = _state.value.copy(document = doc.copy(name = name.trim(), updatedAt = System.currentTimeMillis()), message = "نام پروژه تغییر کرد.")
     }
 
+    private fun withDetectedRooms(doc: HomeDocument): HomeDocument {
+        val detected = RoomDetector.detect(doc)
+        val usedOldIds = mutableSetOf<String>()
+        val rooms = detected.mapIndexed { index, room ->
+            val centerX = room.boundary.map { it.x }.average()
+            val centerY = room.boundary.map { it.y }.average()
+            val old = doc.rooms.asSequence().filterNot { it.id in usedOldIds }.minByOrNull { candidate ->
+                val oldX = candidate.boundary.map { it.x }.average()
+                val oldY = candidate.boundary.map { it.y }.average()
+                kotlin.math.hypot(oldX - centerX, oldY - centerY) + kotlin.math.abs(candidate.areaSquareMeters - room.areaSquareMeters) * 0.2
+            }?.takeIf { candidate ->
+                kotlin.math.abs(candidate.areaSquareMeters - room.areaSquareMeters) <= maxOf(0.05, room.areaSquareMeters * 0.25)
+            }
+            if (old != null) {
+                usedOldIds += old.id
+                room.copy(id = old.id, name = old.name)
+            } else room.copy(name = "اتاق ${index + 1}")
+        }
+        return doc.copy(rooms = rooms, updatedAt = System.currentTimeMillis())
+    }
+
     fun detectRooms() {
         val doc = _state.value.document
-        val detected = RoomDetector.detect(doc)
-        val retained = detected.mapIndexed { index, room ->
-            val old = doc.rooms.getOrNull(index)
-            if (old != null && kotlin.math.abs(old.areaSquareMeters - room.areaSquareMeters) < 0.01) room.copy(id = old.id, name = old.name) else room.copy(name = "اتاق ${index + 1}")
-        }
-        _state.value = _state.value.copy(document = doc.copy(rooms = if (retained.isNotEmpty()) retained else doc.rooms), message = "تشخیص اتاق‌ها انجام شد.")
+        val updated = withDetectedRooms(doc)
+        _state.value = _state.value.copy(
+            document = updated,
+            message = if (updated.rooms.isEmpty()) "هیچ فضای بسته‌ای پیدا نشد؛ دیوارها باید یک مرز کاملاً بسته بسازند." else "${updated.rooms.size} فضای بسته به‌عنوان اتاق شناسایی شد."
+        )
     }
 
     fun undo() {
@@ -318,13 +446,13 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun exportJson(): String = json.encodeToString(_state.value.document)
+    fun exportJson(): String = json.encodeToString(HomeDocument.serializer(), _state.value.document)
 
     fun importJson(raw: String) {
         try {
-            val imported = json.decodeFromString<HomeDocument>(raw)
+            val imported = json.decodeFromString(HomeDocument.serializer(), raw)
             history.record(_state.value.document)
-            _state.value = _state.value.copy(document = imported, selectedId = null, wallStart = null, message = "فایل خانه با موفقیت وارد شد.")
+            _state.value = _state.value.copy(document = withDetectedRooms(imported), selectedId = null, wallStart = null, message = "فایل خانه وارد شد و فضاهای بسته دوباره شناسایی شدند.")
         } catch (error: SerializationException) {
             _state.value = _state.value.copy(message = "ساختار JSON معتبر نیست: ${error.message}")
         } catch (error: IllegalArgumentException) {
@@ -333,7 +461,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun loadLast(id: String) {
-        viewModelScope.launch { repository.load(id)?.let { _state.value = _state.value.copy(document = it, message = "پروژه بارگذاری شد.") } }
+        viewModelScope.launch { repository.load(id)?.let { _state.value = _state.value.copy(document = withDetectedRooms(it), message = "پروژه بارگذاری شد و اتاق‌ها به‌روزرسانی شدند.") } }
     }
 
     private fun distanceToFurniture(point: Point2, item: Furniture, cellMeters: Double): Double {

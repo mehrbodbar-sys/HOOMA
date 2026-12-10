@@ -22,14 +22,14 @@ class HomeRepository @Inject constructor(
         val entity = HomeProjectEntity(
             id = updated.id,
             name = updated.name,
-            documentJson = json.encodeToString(updated),
+            documentJson = json.encodeToString(HomeDocument.serializer(), updated),
             updatedAt = updated.updatedAt
         )
         database.withTransaction { dao.upsert(entity) }
     }
 
     suspend fun load(id: String): HomeDocument? =
-        dao.findById(id)?.let { json.decodeFromString<HomeDocument>(it.documentJson) }
+        dao.findById(id)?.let { json.decodeFromString(HomeDocument.serializer(), it.documentJson) }
 
     suspend fun delete(id: String) = dao.delete(id)
 }

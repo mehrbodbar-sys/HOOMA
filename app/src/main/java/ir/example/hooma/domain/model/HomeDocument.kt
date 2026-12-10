@@ -9,7 +9,11 @@ data class GridSettings(
     val rows: Int = 24,
     val cellSizeMeters: Double = 0.25,
     val snapToGrid: Boolean = true,
-    val showGrid: Boolean = true
+    val showGrid: Boolean = true,
+    val floorTileSizeMeters: Double = 0.40,
+    val snapFurnitureToWalls: Boolean = true,
+    val keepFurnitureInsideRooms: Boolean = true,
+    val preventFurnitureOverlap: Boolean = true
 )
 
 @Serializable
@@ -91,7 +95,11 @@ data class SmartDevice(
     val colorArgb: Long = 0xFFFFFFFF,
     val temperatureCelsius: Int = 24,
     val openingPercent: Int = 0,
-    val visible: Boolean = true
+    val visible: Boolean = true,
+    /** IDs of lights controlled by this switch. */
+    val linkedDeviceIds: List<String> = emptyList(),
+    /** IDs of switches activated by this motion sensor. Ignored for other device types. */
+    val linkedSwitchIds: List<String> = emptyList()
 )
 
 @Serializable

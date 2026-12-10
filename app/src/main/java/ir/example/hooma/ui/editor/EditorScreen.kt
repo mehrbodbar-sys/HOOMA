@@ -8,6 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -21,6 +24,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Redo
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.*
@@ -94,6 +98,16 @@ fun EditorRoute(viewModel: EditorViewModel = hiltViewModel()) {
         onTool = viewModel::setTool,
         onWorkspace = viewModel::setWorkspace,
         onCanvasTap = viewModel::canvasTap,
+        on3DEntitySelected = { id ->
+            viewModel.selectById(id)
+            val tapped = id?.let { selectedId -> state.document.devices.firstOrNull { it.id == selectedId } }
+            if (id != null && tapped?.type.equals("switch", ignoreCase = true)) {
+                viewModel.toggleDeviceById(id)
+            }
+        },
+        on3DFurnitureDragStart = viewModel::beginFurnitureDrag,
+        on3DFurnitureMoved = viewModel::moveFurnitureFrom3D,
+        on3DFurnitureDragEnd = viewModel::endFurnitureDrag,
         onUndo = viewModel::undo,
         onRedo = viewModel::redo,
         onSave = viewModel::save,
@@ -111,12 +125,15 @@ fun EditorRoute(viewModel: EditorViewModel = hiltViewModel()) {
         if (selected != null) {
             EditSelectionDialog(
                 entity = selected,
+                availableLights = state.document.devices.filter { it.type.equals("ceiling_light", true) || it.type.equals("light", true) || it.type.equals("lamp", true) }.map { it.id to it.name },
+                availableSwitches = state.document.devices.filter { it.type.equals("switch", true) }.map { it.id to it.name },
                 onDismiss = { showEditDialog = false },
-                onSave = { name, width, depth, height, rotation ->
-                    viewModel.updateSelectedProperties(name, width, depth, height, rotation)
+                onSave = { name, width, depth, height, rotation, linkedIds, linkedSwitchIds ->
+                    viewModel.updateSelectedProperties(name, width, depth, height, rotation, linkedIds, linkedSwitchIds)
                     showEditDialog = false
                 },
                 onToggleDevice = viewModel::toggleSelectedDevice,
+                onTestMotion = viewModel::triggerSelectedMotionSensor,
                 onLightChange = viewModel::updateSelectedLight
             )
         } else showEditDialog = false
@@ -141,6 +158,10 @@ private fun EditorScreen(
     onTool: (EditorTool) -> Unit,
     onWorkspace: (WorkspaceMode) -> Unit,
     onCanvasTap: (Point2) -> Unit,
+    on3DEntitySelected: (String?) -> Unit,
+    on3DFurnitureDragStart: (String) -> Unit,
+    on3DFurnitureMoved: (String, Double, Double) -> Unit,
+    on3DFurnitureDragEnd: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSave: () -> Unit,
@@ -255,15 +276,55 @@ private fun EditorScreen(
                     }
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
-                        factory = { House3DView(context).also { sceneView = it; it.submit(state.document) } },
-                        update = { sceneView = it; it.submit(state.document) }
+                        factory = { House3DView(context).also { view ->
+                            sceneView = view
+                            view.onEntitySelected = on3DEntitySelected
+                            view.onFurnitureDragStart = on3DFurnitureDragStart
+                            view.onFurnitureMoved = on3DFurnitureMoved
+                            view.onFurnitureDragEnd = on3DFurnitureDragEnd
+                            view.submit(state.document, state.selectedId)
+                        } },
+                        update = { view ->
+                            sceneView = view
+                            view.onEntitySelected = on3DEntitySelected
+                            view.onFurnitureDragStart = on3DFurnitureDragStart
+                            view.onFurnitureMoved = on3DFurnitureMoved
+                            view.onFurnitureDragEnd = on3DFurnitureDragEnd
+                            view.submit(state.document, state.selectedId)
+                        }
                     )
                     Surface(Modifier.align(Alignment.TopStart).padding(10.dp), color = Color(0xCC172D39), contentColor = Color.White, shape = RoundedCornerShape(12.dp)) {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Text("نمای واقعی سه‌بعدی", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            Text("یک انگشت: چرخش ۳۶۰°  ·  دو انگشت: زوم و جابه‌جایی", style = MaterialTheme.typography.labelSmall)
-                            TextButton(onClick = { sceneView?.resetCamera() }, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-                                Text("بازنشانی زاویه دوربین", color = Color.White)
+                            Text("کشیدن فضای خالی: چرخش آزاد  ·  دو انگشت: زوم و حرکت  ·  کشیدن مبلمان: جابه‌جایی", style = MaterialTheme.typography.labelSmall)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FilledTonalIconButton(onClick = { sceneView?.zoomBy(.82f) }) {
+                                    Icon(Icons.Default.Add, contentDescription = "بزرگ‌نمایی سه‌بعدی")
+                                }
+                                FilledTonalIconButton(onClick = { sceneView?.zoomBy(1.22f) }) {
+                                    Icon(Icons.Default. Remove, contentDescription = "کوچک‌نمایی سه‌بعدی")
+                                }
+                                TextButton(onClick = { sceneView?.resetCamera() }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                    Text("نمای کامل", color = Color.White)
+                                }
+                                TextButton(onClick = { sceneView?.setStandardView(ir.example.hooma.ui.scene3d.StandardView.ISOMETRIC) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                    Text("ایزومتریک", color = Color.White)
+                                }
+                            }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                listOf(
+                                    "بالا" to ir.example.hooma.ui.scene3d.StandardView.TOP,
+                                    "پایین" to ir.example.hooma.ui.scene3d.StandardView.BOTTOM,
+                                    "جلو" to ir.example.hooma.ui.scene3d.StandardView.FRONT,
+                                    "عقب" to ir.example.hooma.ui.scene3d.StandardView.BACK,
+                                    "چپ" to ir.example.hooma.ui.scene3d.StandardView.LEFT,
+                                    "راست" to ir.example.hooma.ui.scene3d.StandardView.RIGHT
+                                ).forEach { (label, view) ->
+                                    TextButton(
+                                        onClick = { sceneView?.setStandardView(view) },
+                                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+                                    ) { Text(label, color = Color.White, fontSize = 11.sp) }
+                                }
                             }
                         }
                     }
@@ -465,14 +526,15 @@ private data class SelectedEntity(
     val id: String, val kind: String, val name: String,
     val width: Double = 1.0, val depth: Double = 1.0, val height: Double = 1.0,
     val rotation: Double = 0.0, val isOn: Boolean = false,
-    val deviceType: String? = null, val brightness: Float = 1f, val colorArgb: Long = 0xFFFFFFFF
+    val deviceType: String? = null, val brightness: Float = 1f, val colorArgb: Long = 0xFFFFFFFF,
+    val linkedDeviceIds: List<String> = emptyList(), val linkedSwitchIds: List<String> = emptyList()
 )
 
 private fun selectedEntity(doc: HomeDocument, id: String): SelectedEntity? = when {
     doc.furniture.any { it.id == id } -> doc.furniture.first { it.id == id }.let { SelectedEntity(id, "furniture", it.name, it.width, it.depth, it.height, it.rotationDegrees) }
     doc.walls.any { it.id == id } -> doc.walls.first { it.id == id }.let { SelectedEntity(id, "wall", it.name, height = it.height) }
     doc.rooms.any { it.id == id } -> doc.rooms.first { it.id == id }.let { SelectedEntity(id, "room", it.name) }
-    doc.devices.any { it.id == id } -> doc.devices.first { it.id == id }.let { SelectedEntity(id, "device", it.name, isOn = it.isOn, deviceType = it.type, brightness = it.brightness, colorArgb = it.colorArgb) }
+    doc.devices.any { it.id == id } -> doc.devices.first { it.id == id }.let { SelectedEntity(id, "device", it.name, isOn = it.isOn, deviceType = it.type, brightness = it.brightness, colorArgb = it.colorArgb, linkedDeviceIds = it.linkedDeviceIds, linkedSwitchIds = it.linkedSwitchIds) }
     doc.doors.any { it.id == id } -> doc.doors.first { it.id == id }.let { SelectedEntity(id, "door", it.name, width = it.width, height = it.height) }
     doc.windows.any { it.id == id } -> doc.windows.first { it.id == id }.let { SelectedEntity(id, "window", it.name, width = it.width, height = it.height) }
     else -> null
@@ -481,9 +543,12 @@ private fun selectedEntity(doc: HomeDocument, id: String): SelectedEntity? = whe
 @Composable
 private fun EditSelectionDialog(
     entity: SelectedEntity,
+    availableLights: List<Pair<String, String>>,
+    availableSwitches: List<Pair<String, String>>,
     onDismiss: () -> Unit,
-    onSave: (String, Double, Double, Double, Double) -> Unit,
+    onSave: (String, Double, Double, Double, Double, List<String>, List<String>) -> Unit,
     onToggleDevice: () -> Unit,
+    onTestMotion: () -> Unit,
     onLightChange: (Float, Long) -> Unit
 ) {
     var name by remember(entity.id) { mutableStateOf(entity.name) }
@@ -493,11 +558,13 @@ private fun EditSelectionDialog(
     var rotation by remember(entity.id) { mutableStateOf(entity.rotation.toString()) }
     var brightness by remember(entity.id) { mutableFloatStateOf(entity.brightness) }
     var lightColor by remember(entity.id) { mutableLongStateOf(entity.colorArgb) }
+    var linkedIds by remember(entity.id) { mutableStateOf(entity.linkedDeviceIds.toSet()) }
+    var linkedSwitchIds by remember(entity.id) { mutableStateOf(entity.linkedSwitchIds.toSet()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (entity.kind == "furniture") "اسم این ${entity.name} چیه؟" else "ویرایش ${entity.name}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("نام") }, singleLine = true)
                 if (entity.kind == "furniture" || entity.kind == "door" || entity.kind == "window") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -509,8 +576,40 @@ private fun EditSelectionDialog(
                 if (entity.kind == "furniture") NumberField("زاویه چرخش (درجه)", rotation, { rotation = it })
                 if (entity.kind == "wall") NumberField("ارتفاع دیوار (متر)", height, { height = it })
                 if (entity.kind == "device") {
-                    FilledTonalButton(onClick = onToggleDevice, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.Lightbulb, null); Spacer(Modifier.width(8.dp)); Text(if (entity.isOn) "خاموش کردن دستگاه" else "روشن کردن دستگاه")
+                    val isMotionSensor = entity.deviceType.equals("motion_sensor", true) || entity.deviceType.equals("sensor", true)
+                    FilledTonalButton(onClick = if (isMotionSensor) onTestMotion else onToggleDevice, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Lightbulb, null); Spacer(Modifier.width(8.dp))
+                        Text(if (isMotionSensor) "آزمایش سنسور حرکت" else if (entity.isOn) "خاموش کردن دستگاه" else "روشن کردن دستگاه")
+                    }
+                    if (entity.deviceType.equals("switch", ignoreCase = true)) {
+                        Text("چراغ‌هایی که این کلید کنترل می‌کند", style = MaterialTheme.typography.labelMedium)
+                        if (availableLights.isEmpty()) Text("هنوز چراغی در خانه وجود ندارد.", style = MaterialTheme.typography.bodySmall)
+                        if (availableLights.isNotEmpty()) {
+                            Column(Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
+                                availableLights.forEach { (lightId, lightName) ->
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = lightId in linkedIds, onCheckedChange = { checked ->
+                                            linkedIds = if (checked) linkedIds + lightId else linkedIds - lightId
+                                        })
+                                        Text(lightName, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (entity.deviceType.equals("motion_sensor", true) || entity.deviceType.equals("sensor", true)) {
+                        Text("کلیدهایی که با تشخیص حرکت فعال می‌شوند", style = MaterialTheme.typography.labelMedium)
+                        if (availableSwitches.isEmpty()) Text("هنوز کلیدی در خانه وجود ندارد.", style = MaterialTheme.typography.bodySmall)
+                        else Column(Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
+                            availableSwitches.forEach { (switchId, switchName) ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = switchId in linkedSwitchIds, onCheckedChange = { checked ->
+                                        linkedSwitchIds = if (checked) linkedSwitchIds + switchId else linkedSwitchIds - switchId
+                                    })
+                                    Text(switchName, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
                     }
                     if (entity.deviceType == "ceiling_light" || entity.deviceType == "light" || entity.deviceType == "lamp") {
                         Text("شدت روشنایی: ${(brightness * 100).toInt()}٪", style = MaterialTheme.typography.labelMedium)
@@ -526,7 +625,7 @@ private fun EditSelectionDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(name, width.toDoubleOrNull() ?: entity.width, depth.toDoubleOrNull() ?: entity.depth, height.toDoubleOrNull() ?: entity.height, rotation.toDoubleOrNull() ?: entity.rotation) }) { Text("ذخیره تغییرات") } },
+        confirmButton = { TextButton(onClick = { onSave(name, width.toDoubleOrNull() ?: entity.width, depth.toDoubleOrNull() ?: entity.depth, height.toDoubleOrNull() ?: entity.height, rotation.toDoubleOrNull() ?: entity.rotation, linkedIds.toList(), linkedSwitchIds.toList()) }) { Text("ذخیره تغییرات") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("انصراف") } }
     )
 }
