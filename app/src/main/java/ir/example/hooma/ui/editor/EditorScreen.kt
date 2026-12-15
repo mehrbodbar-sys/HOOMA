@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
@@ -59,6 +60,7 @@ import ir.example.hooma.domain.model.HomeDocument
 import ir.example.hooma.domain.model.Point2
 import ir.example.hooma.domain.model.Wall
 import ir.example.hooma.domain.model.WindowOpening
+import ir.example.hooma.ui.esp32.ESP32ControlDialog
 import ir.example.hooma.ui.scene3d.House3DView
 import kotlin.math.hypot
 
@@ -66,6 +68,9 @@ import kotlin.math.hypot
 fun EditorRoute(viewModel: EditorViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var showEsp32Dialog by remember {
+        mutableStateOf(false)
+    }
     var showEditDialog by remember { mutableStateOf(false) }
     var showFurnitureDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -117,9 +122,18 @@ fun EditorRoute(viewModel: EditorViewModel = hiltViewModel()) {
         onExport = { exportLauncher.launch("${state.document.name.replace(' ', '_')}.json") },
         onImport = { importLauncher.launch(arrayOf("application/json", "text/*")) },
         onAddFurniture = { showFurnitureDialog = true },
-        onRenameProject = { showRenameDialog = true }
+        onRenameProject = { showRenameDialog = true },
+        onBluetoothClick = {
+            showEsp32Dialog = true
+        },
     )
-
+    if (showEsp32Dialog) {
+        ESP32ControlDialog(
+            onDismiss = {
+                showEsp32Dialog = false
+            }
+        )
+    }
     if (showEditDialog && state.selectedId != null) {
         val selected = selectedEntity(state.document, state.selectedId!!)
         if (selected != null) {
@@ -171,7 +185,8 @@ private fun EditorScreen(
     onExport: () -> Unit,
     onImport: () -> Unit,
     onAddFurniture: () -> Unit,
-    onRenameProject: () -> Unit
+    onRenameProject: () -> Unit,
+    onBluetoothClick: () -> Unit
 ) {
     var camera by remember { mutableStateOf(Camera2D(panX = 24f, panY = 24f, zoom = .55f)) }
     var fileMenuExpanded by remember { mutableStateOf(false) }
@@ -189,6 +204,12 @@ private fun EditorScreen(
                     Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.padding(start = 12.dp), tint = MaterialTheme.colorScheme.primary)
                 },
                 actions = {
+                    IconButton(onClick = onBluetoothClick) {
+                        Icon(
+                            imageVector = Icons.Default.Bluetooth,
+                            contentDescription = "کنترل ESP32"
+                        )
+                    }
                     IconButton(onClick = onUndo) { Icon(Icons.Default.Undo, contentDescription = "بازگردانی") }
                     IconButton(onClick = onRedo) { Icon(Icons.Default.Redo, contentDescription = "دوباره") }
                     IconButton(onClick = onSave) { Icon(Icons.Default.Save, contentDescription = "ذخیره") }
